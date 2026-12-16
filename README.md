@@ -1,1 +1,65 @@
-# anime-pls
+# AnimePls
+
+A recommendation app for AniList users. React, Vite and an Express server running on Node.js 24.12+ with built-in SQLite. No separate database or worker is needed.
+
+## Local development
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [localhost on port 3000](http://localhost:3000). Connect an AniList list to see recommendations. Without OAuth credentials, the sign-in dialog offers a read-only public username lookup.
+
+## Sign in with AniList
+
+1. Register an application in [AniList Developer Settings](https://anilist.co/settings/developer). Use `http://localhost:3000/auth/callback` as the redirect URL in development.
+2. Copy `.env.example` to `.env`. Fill in `ANILIST_CLIENT_ID` and `ANILIST_CLIENT_SECRET`. Keep the secret on the server. For a custom port or domain, set `APP_URL` to the exact browser origin and use that origin followed by `/auth/callback` in AniList.
+3. Restart the server. With both credentials present, the public username fallback is disabled. Sign in, approve the app and let the initial sync finish. Choose **Sync list** from the account menu to refresh.
+
+The [authorization code flow](https://anilist.gitbook.io/anilist-apiv2-docs/docs/guide/auth/authorization-code) checks state and exchanges the code on the server. The browser receives an HTTP-only session cookie. Tokens and personalized feeds stay in server memory for up to a day or until logout or restart. The raw list is discarded after scoring. Bookmarks and blind mode stay in local browser storage. No AniList mutations are sent.
+
+## Production
+
+Set `APP_URL` to the public HTTPS origin, update the OAuth redirect and configure the credentials. Set `PORT` for the listener. Mount a persistent writable directory at `CACHE_DIR` (default `.cache`). Keep the server source, package files, dependencies and built frontend together.
+
+```sh
+npm ci
+npm test
+npm run build
+npm start
+```
+
+Run one Node process behind an HTTPS reverse proxy. Sessions and the AniList queue are process-local. Multiple replicas would need a shared request scheduler and session store. A cold production sync can take several minutes. Browser polling only queries this server.
+
+## How recommendations work
+
+Each sync reads the whole anime list in chunks of 500, normalizes scores to 100 and deduplicates custom lists. This catches deletions and changes even when list ordering changes. All listed titles, including planning entries, are excluded. Candidates come from the recommendations attached to favorite anime and a popularity fallback for sparse results. Eligible formats are TV, short TV, ONA, OVA and movies, excluding adult content and titles that have yet to start.
+
+- **Taste Match** builds a weighted genre profile. Scores above 60 increase affinity and lower scores reduce it. Unrated completions and drops provide weaker signals. The engine normalizes genre support and blends genre fit (45%) with the AniList average (55%).
+- **Community** sums log-scaled recommendation votes weighted by the user's opinion of each seed. The strongest connection in the pool earns 45 points. The AniList average contributes up to 55 more. Without evidence, each engine falls back to the AniList average. Match percentages are ranking scores, not probabilities.
+- **Complete series only** follows AniList's version 2 SOURCE and SEQUEL edges recursively, including sequels of source material and sources of sequels. Every visited work must be FINISHED. Missing links for adaptations, unknown statuses, cycles, out-of-budget branches and hiatuses fail closed. Spin-offs, alternative versions and side stories don't count. This cannot detect unannounced sequels or prove full adaptation.
+- **Blind mode** hides all recommendation details except covers and titles. Open a normal card for the score breakdown.
+
+## Cache and traffic
+
+There is no catalog crawl. A single queue spaces upstream requests at least ten seconds apart, lowers throughput for tighter reported limits and honors Retry-After and rate-limit resets. See [AniList rate limits](https://anilist.gitbook.io/anilist-apiv2-docs/docs/guide/rate-limiting) and [terms of use](https://anilist.gitbook.io/anilist-apiv2-docs/docs/guide/terms-of-use).
+
+| Budget | Development | Production |
+| --- | ---: | ---: |
+| Favorite seeds per sync | 5 | 24 |
+| Candidate titles per sync | 24 | 150 |
+| Completion nodes per check | 60 | 1,200 |
+| Cached anime / relation nodes | 30 / 60 | 5,000 / 10,000 |
+| Cached seed links / discovery pages | 6 / 2 | 1,000 / 40 |
+| Cached cover thumbnails | 24 | 500 |
+
+Development and production use separate SQLite files. Public projections are keyed by kind, version and ID or query page. Only missing or stale rows are fetched in batches. Seed links expire after three days and other projections after one day. Pruning removes excess and old rows. For a field change, bump only the affected key version.
+
+The app fetches [AniList cover URLs](https://github.com/AniList/docs/blob/master/docs/reference/object/mediacoverimage.md) as the browser requests them. Image files live under `CACHE_DIR/recommendations-covers` in production and `CACHE_DIR/development-covers` locally. SQLite tracks each file's name, content type and expiry. The server caps the CDN's cache lifetime at seven days and removes expired or evicted files. Concurrent misses for the same image share one download. The frontend build contains only the app icon.
+
+## Tests
+
+`npm test` uses synthetic records, in-memory SQLite and temporary cover caches. It checks list parsing, scoring, graph traversal, incomplete data, request scheduling, cache refresh and cover storage. `npm run build` type-checks the frontend, server and tests before bundling.
+
+Series metadata, recommendation votes and cover thumbnails come from [AniList](https://anilist.co). Artwork belongs to its respective rights holders.
