@@ -1,0 +1,21 @@
+name: Check production image
+description: Run the tests and build in Docker, then start the resulting production image.
+runs:
+  using: composite
+  steps:
+    - name: Build production image and run tests
+      shell: bash
+      run: docker build --tag anime-pls:ci .
+
+    - name: Smoke-test the container
+      shell: bash
+      run: |
+        container=$(docker run --detach --read-only \
+          --mount type=volume,destination=/app/.cache \
+          --publish 127.0.0.1::3000 anime-pls:ci)
+        trap 'docker logs "$container"; docker rm --force --volumes "$container"' EXIT
+        address=$(docker port "$container" 3000/tcp)
+        curl --fail --silent --show-error --max-time 5 --retry 15 --retry-all-errors --retry-delay 1 \
+          "http://$address/" --output /dev/null
+        curl --fail --silent --show-error "http://$address/api/feed" \
+          | jq -e '.rankings == {taste: [], community: []}'

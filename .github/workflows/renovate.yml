@@ -1,0 +1,31 @@
+name: Renovate
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Plan dependency updates without changing the repository
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    if: vars.RENOVATE_APP_CLIENT_ID != ''
+    uses: yuzuyuzuyu/repo-automation/.github/workflows/renovate-runner.yml@5a3aace404cb83bcac60b6a20ced94cc10f5ed00 # v1.0.50
+    with:
+      app-client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+      native-automerge: true
+      dry-run: ${{ inputs.dry-run || false }}
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+      RENOVATE_GITHUB_LOOKUP_TOKEN: ${{ secrets.RENOVATE_GITHUB_LOOKUP_TOKEN }}

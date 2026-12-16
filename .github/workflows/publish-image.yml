@@ -1,0 +1,49 @@
+name: Publish image
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    concurrency:
+      group: publish-image
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      REVISION: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Build release image
+        run: |
+          docker build --tag "$IMAGE:$REVISION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$REVISION" .
+      - name: Verify the current main revision and its CI
+        id: gate
+        uses: yuzuyuzuyu/repo-automation/actions/publication@5a3aace404cb83bcac60b6a20ced94cc10f5ed00 # v1.0.50
+      - name: Push to GHCR
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$REVISION"
+          docker tag "$IMAGE:$REVISION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

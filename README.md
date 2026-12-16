@@ -32,6 +32,24 @@ npm start
 
 Run one Node process behind an HTTPS reverse proxy. Sessions and the AniList queue are process-local. Multiple replicas would need a shared request scheduler and session store. A cold production sync can take several minutes. Browser polling only queries this server.
 
+## Container releases and dependency updates
+
+Every PR runs the tests and production build in Docker, then smoke-tests the resulting image. Successful CI on `main` publishes the Linux AMD64 image to `ghcr.io/clammet/anime-pls` with both the full commit SHA and `latest`. The publishing workflow uses the repository's `GITHUB_TOKEN`.
+
+Enable Renovate after the workflows land on `main`.
+
+1. Enable **Allow auto-merge** in the GitHub repository settings. Create an active ruleset for `main` that requires `Build and smoke-test image` and `Dependency update safety` from GitHub Actions, with **Require branches to be up to date before merging** enabled. Use an ordinary PR to register the checks if they are missing from the picker.
+2. Install the fleet's Renovate GitHub App on `clammet/anime-pls`. The required permissions are documented in the [shared runner setup](https://github.com/yuzuyuzuyu/repo-automation/tree/v1.0.50#consumer-contract).
+3. Set the two Actions secrets, then the Actions variable.
+
+   ```sh
+   gh secret set RENOVATE_APP_PRIVATE_KEY --repo clammet/anime-pls
+   gh secret set RENOVATE_GITHUB_LOOKUP_TOKEN --repo clammet/anime-pls
+   gh variable set RENOVATE_APP_CLIENT_ID --repo clammet/anime-pls
+   ```
+
+Run **Renovate** manually with `dry-run` for a preview or wait for the hourly schedule. The shared policy opens dependency PRs and enables automerge for eligible updates after the release-age and required checks pass. A merged update goes through the same main CI and image publication. To deploy on Yuzuyu, use the manual AnimePls playbook under `playbooks/services/anime-pls/` in the infrastructure repository.
+
 ## How recommendations work
 
 Each sync reads the whole anime list in chunks of 500, normalizes scores to 100 and deduplicates custom lists. This catches deletions and changes even when list ordering changes. All listed titles, including planning entries, are excluded. Candidates come from the recommendations attached to favorite anime and a popularity fallback for sparse results. Eligible formats are TV, short TV, ONA, OVA and movies, excluding adult content and titles that have yet to start.
