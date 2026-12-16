@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { Anime, Rating } from '../src/model.ts'
+import type { Anime } from '../src/model.ts'
 import { rank } from '../server/recommend.ts'
 import { compactGraph, verify } from '../server/complete.ts'
 import { Cache } from '../server/cache.ts'
-import { readList } from '../server/anilist.ts'
+import { readList, recommend } from '../server/anilist.ts'
 
 function anime(id: number, genre: string): Anime {
   return {
@@ -18,8 +18,8 @@ function anime(id: number, genre: string): Anime {
     format: 'MOVIE',
   }
 }
-function rating(id: number, score: number, genre: string): Rating {
-  return { ...anime(id, genre), score, status: 'COMPLETED' }
+function rating(id: number, score: number, genre: string, prequels: number[] = []) {
+  return { ...anime(id, genre), score, status: 'COMPLETED', prequels }
 }
 test('genre preferences and weighted votes can disagree while both exclude listed titles', () => {
   const candidates = [anime(1, 'Drama'), anime(2, 'Drama'), anime(3, 'Comedy'), anime(4, 'Action')]
@@ -50,14 +50,24 @@ test('list sync handles chunks, repeated custom lists and private media without 
   const list = await readList(
     async <T>(query: string, variables?: object, token?: string) => {
       assert.equal(token, 'mock')
-      if (query.includes('Viewer')) return { Viewer: { id: 12 } } as T
+      assert.match(query, /MediaListCollection/)
       calls++
       assert.deepEqual(variables, { id: 12, name: undefined, chunk: calls })
       const entry = {
         mediaId: calls,
         status: 'COMPLETED',
         score: 91,
-        media: calls === 1 ? { genres: ['Adventure'], title: { romaji: 'A', english: null } } : null,
+        media:
+          calls === 1
+            ? {
+                genres: ['Adventure'],
+                title: { romaji: 'A', english: 'Localized A' },
+                relations: mediaGraph(1, 'ORIGINAL', [
+                  ['PREQUEL', 12],
+                  ['SIDE_STORY', 13],
+                ]).relations,
+              }
+            : null,
       }
       return {
         MediaListCollection: {
@@ -67,7 +77,7 @@ test('list sync handles chunks, repeated custom lists and private media without 
         },
       } as T
     },
-    '',
+    { id: 12, name: 'Example' },
     'mock',
   )
   assert.equal(calls, 2)
@@ -75,19 +85,195 @@ test('list sync handles chunks, repeated custom lists and private media without 
   assert.equal(list.ratings[0].title, 'A')
   assert.equal(list.ratings[0].score, 91)
   assert.equal(list.ratings[1].id, 2)
+  assert.deepEqual(
+    list.ratings.map((entry) => entry.prequels),
+    [[12], null],
+  )
 })
 
-function graph(id: number, source: string, edges: [string, number, string?][]) {
-  return compactGraph({
+function mediaGraph(id: number, source: string, edges: [string, number, string?][], status = 'FINISHED') {
+  return {
     id,
     type: 'ANIME',
-    status: 'FINISHED',
+    status,
     source,
     relations: {
-      edges: edges.map(([relationType, id, status = 'FINISHED']) => ({ relationType, node: { id, status } })),
+      edges: edges.map(([relationType, id, status = 'FINISHED']) => ({
+        relationType,
+        node: { id, type: relationType === 'SOURCE' ? 'MANGA' : 'ANIME', status },
+      })),
     },
-  })
+  }
 }
+
+function graph(id: number, source: string, edges: [string, number, string?][]) {
+  return compactGraph(mediaGraph(id, source, edges))
+}
+
+function catalogMedia(
+  id: number,
+  title: { romaji: string; english?: string; nativeStylised?: string },
+  edges: [string, number, string?][] = [],
+  year = 2020,
+) {
+  return {
+    id,
+    title,
+    genres: ['Drama'],
+    averageScore: 80,
+    startDate: { year },
+    format: 'TV',
+    episodes: 12,
+    coverImage: { extraLarge: '' },
+    relations: mediaGraph(id, 'ORIGINAL', edges).relations,
+  }
+}
+
+test('both rankings require a watched prequel chain and keep only the next season', async () => {
+  const cache = new Cache(':memory:', false)
+  const catalog = [
+    catalogMedia(4, { romaji: 'The Last Chapter' }, [['PREQUEL', 3]], 2023),
+    catalogMedia(1, { romaji: 'The First Chapter' }),
+    catalogMedia(2, { romaji: 'A Completely Different Title' }, [['PREQUEL', 1]], 2021),
+    catalogMedia(3, { romaji: 'The Third Chapter' }, [['PREQUEL', 2]], 2022),
+    catalogMedia(5, { romaji: 'A Parallel Sequel' }, [['PREQUEL', 1]], 2022),
+    catalogMedia(6, { romaji: 'A Side Story' }, [['PARENT', 1]]),
+    catalogMedia(7, { romaji: 'A Sequel Without Its Prequel in the Pool' }, [['PREQUEL', 9]]),
+  ]
+  cache.write('links', 'v1:1', {
+    id: 1,
+    votes: [
+      { id: 4, rating: 10 },
+      { id: 5, rating: 5 },
+    ],
+  })
+  const query = async <T>(query: string, variables?: object) => {
+    const { ids } = variables as { ids?: number[] }
+    if (query.includes('recommendations(')) return { Page: { media: [] } } as T
+    return { Page: { media: ids ? catalog.filter((m) => ids.includes(m.id)) : catalog } } as T
+  }
+  const first = rating(1, 95, 'Drama')
+  const second = rating(2, 90, 'Drama', [1])
+  try {
+    for (const { history, expected } of [
+      { history: [], expected: [1, 6] },
+      { history: [{ ...first, status: 'CURRENT' }], expected: [6] },
+      { history: [first], expected: [2, 6] },
+      { history: [first, { ...second, status: 'CURRENT' }], expected: [5, 6] },
+      { history: [{ ...first, status: 'REPEATING' }, second], expected: [3, 6] },
+      { history: [second], expected: [1, 6] },
+    ]) {
+      const rankings = await recommend(query, cache, history, () => {})
+      for (const list of Object.values(rankings))
+        assert.deepEqual(
+          list.map((m) => m.id).sort((a, b) => a - b),
+          expected,
+        )
+    }
+  } finally {
+    cache.db.close()
+  }
+})
+
+test('recommendations exclude sequels of drops from both community links and popularity', async () => {
+  const cache = new Cache(':memory:', false)
+  const ratings = [{ ...rating(1, 80, 'Drama'), status: 'DROPPED' }, rating(2, 95, 'Drama')]
+  const nodes = [
+    mediaGraph(
+      1,
+      'MANGA',
+      [
+        ['SEQUEL', 3],
+        ['SIDE_STORY', 6],
+      ],
+      'CANCELLED',
+    ),
+    mediaGraph(3, 'MANGA', [['SEQUEL', 4]]),
+    mediaGraph(4, 'MANGA', [['SEQUEL', 5]]),
+    mediaGraph(5, 'MANGA', [['SEQUEL', 3]]),
+  ]
+  // A pre-upgrade graph entry does not contain the links needed for a dropped title.
+  cache.write('graph', 'v1:1', { id: 1, finished: false, next: [] })
+  const candidates = [4, 5, 6, 7].map((id) => catalogMedia(id, { romaji: String(id) }))
+  const requested: number[] = []
+  try {
+    const rankings = await recommend(
+      async <T>(query: string, variables?: object) => {
+        const { ids = [] } = variables as { ids?: number[] }
+        if (query.includes('source(version:3)'))
+          return { Page: { media: nodes.filter((node) => ids.includes(node.id)) } } as T
+        if (query.includes('recommendations('))
+          return {
+            Page: {
+              media: [
+                {
+                  id: 2,
+                  recommendations: {
+                    nodes: [4, 7].map((id) => ({ rating: 5, mediaRecommendation: { id } })),
+                  },
+                },
+              ],
+            },
+          } as T
+        requested.push(...ids)
+        return {
+          Page: { media: ids.length ? candidates.filter((m) => ids.includes(m.id)) : candidates },
+        } as T
+      },
+      cache,
+      ratings,
+      () => {},
+    )
+    assert.deepEqual(requested, [7])
+    for (const list of Object.values(rankings))
+      assert.deepEqual(new Set(list.map((m) => m.id)), new Set([6, 7]))
+  } finally {
+    cache.db.close()
+  }
+})
+
+test('each profile selects its own titles from shared candidate and discovery records', async () => {
+  const cache = new Cache(':memory:', false)
+  const titles = { romaji: 'Romaji candidate', english: 'English candidate', nativeStylised: 'ネイティブ' }
+  const catalog = [catalogMedia(2, titles), catalogMedia(3, { romaji: 'Romaji fallback' })]
+  cache.write('links', 'v1:1', { id: 1, votes: [{ id: 2, rating: 4 }] })
+  cache.write('anime', 'v2:2', { ...anime(2, 'Drama'), titles })
+  cache.write('discovery', 'v2:Drama:1', [anime(4, 'Drama')])
+  let catalogRequests = 0
+  try {
+    for (const [language, expectedTitle] of [
+      ['ROMAJI', titles.romaji],
+      ['ENGLISH', titles.english],
+      ['NATIVE_STYLISED', titles.nativeStylised],
+    ]) {
+      const query = async <T>(query: string, variables?: object) => {
+        if (query.includes('MediaListCollection'))
+          return {
+            MediaListCollection: {
+              user: { name: 'Example', options: { titleLanguage: language } },
+              hasNextChunk: false,
+              lists: [
+                { entries: [{ mediaId: 1, status: 'COMPLETED', score: 90, media: catalogMedia(1, titles) }] },
+              ],
+            },
+          } as T
+        catalogRequests++
+        return { Page: { media: 'ids' in (variables ?? {}) ? [catalog[0]] : [catalog[1]] } } as T
+      }
+      const { ratings, titleLanguage } = await readList(query, { name: 'Example' })
+      const { community } = await recommend(query, cache, ratings, () => {}, titleLanguage)
+      assert.deepEqual(
+        community.map((m) => m.title),
+        [expectedTitle, 'Romaji fallback'],
+      )
+      assert.deepEqual(community[0].links, [{ title: expectedTitle, votes: 4 }])
+    }
+    assert.equal(catalogRequests, 2)
+  } finally {
+    cache.db.close()
+  }
+})
+
 test('follow anime sequels, their sources and source sequels, ignoring spinoffs and alternatives', async () => {
   const nodes = [
     graph(1, 'ORIGINAL', [['SEQUEL', 2]]),
@@ -119,7 +305,7 @@ test('cache requests only missing and expired IDs and enforces development bound
   }
   await cache.batch('anime', [1, 1, 2], 25, load)
   await cache.batch('anime', [1, 2, 3], 25, load)
-  cache.db.prepare('UPDATE records SET fetched=0 WHERE key=?').run('v1:2')
+  cache.db.prepare('UPDATE records SET fetched=0 WHERE key=?').run('v3:2')
   await cache.batch('anime', [1, 2, 3], 25, load)
   assert.deepEqual(calls, [[1, 2], [3], [2]])
   await cache.batch(

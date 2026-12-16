@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Anime, Rating, Vote } from '../src/model.ts'
+import { preferredTitle, type MediaTitles, type TitleLanguage } from '../src/titles.ts'
 import type { Cache } from './cache.ts'
-import { compactGraph, verify, type MediaGraph } from './complete.ts'
+import { compactGraph, relatedAnime, verify, type MediaGraph, type RelationEdges } from './complete.ts'
 import { favorites, rank } from './recommend.ts'
 
 export class SyncError extends Error {}
@@ -72,22 +73,41 @@ interface Entry {
   mediaId: number
   status: string
   score: number
-  media: { title: { english: string | null; romaji: string }; genres: string[] } | null
+  media: { title: MediaTitles | null; genres: string[]; relations: RelationEdges | null } | null
+}
+interface WatchEntry extends Rating {
+  prequels: number[] | null
 }
 interface Collection {
-  MediaListCollection: { hasNextChunk: boolean; user: { name: string }; lists: { entries: Entry[] }[] }
+  MediaListCollection: {
+    hasNextChunk: boolean
+    user: { name: string; options: { titleLanguage: TitleLanguage | null } | null } | null
+    lists: { entries: Entry[] }[]
+  }
 }
-export async function readList(query: Query, name: string, token?: string) {
-  const id = token
-    ? (await query<{ Viewer: { id: number } }>('query{Viewer{id}}', {}, token)).Viewer.id
-    : undefined
-  const entries = new Map<number, Rating>()
+const titleFields = `romaji english native
+  romajiStylised:romaji(stylised:true) englishStylised:english(stylised:true) nativeStylised:native(stylised:true)`
+const relationFields = 'relations{edges{relationType(version:2) node{id type}}}'
+
+export async function readViewer(query: Query, token: string) {
+  const { Viewer } = await query<{ Viewer: { id: number; name: string } | null }>(
+    'query{Viewer{id name}}',
+    {},
+    token,
+  )
+  if (!Viewer || !Number.isSafeInteger(Viewer.id) || Viewer.id <= 0 || !Viewer.name)
+    throw new SyncError('Couldn’t identify your AniList account. Try again in a moment.')
+  return Viewer
+}
+export async function readList(query: Query, { id, name }: { id?: number; name: string }, token?: string) {
+  const entries = new Map<number, WatchEntry>()
+  let titleLanguage: TitleLanguage = 'ROMAJI'
   for (let chunk = 1; ; chunk++) {
     const { MediaListCollection: list } = await query<Collection>(
       `query($id:Int,$name:String,$chunk:Int){
       MediaListCollection(userId:$id,userName:$name,type:ANIME,chunk:$chunk,perChunk:500){
-        user{name} hasNextChunk lists{entries{mediaId status score(format:POINT_100)
-          media{title{english romaji} genres}
+        user{name options{titleLanguage}} hasNextChunk lists{entries{mediaId status score(format:POINT_100)
+          media{title{${titleFields}} genres ${relationFields}}
         }}
       }
     }`,
@@ -96,29 +116,33 @@ export async function readList(query: Query, name: string, token?: string) {
     )
     if (!list?.lists)
       throw new SyncError('This list is unavailable. Check the username and privacy settings.')
+    if (chunk === 1) titleLanguage = list.user?.options?.titleLanguage ?? 'ROMAJI'
     for (const group of list.lists)
       for (const e of group.entries) {
         entries.set(e.mediaId, {
           id: e.mediaId,
           status: e.status,
           score: e.score,
-          title: e.media?.title.english || e.media?.title.romaji || 'Unknown title',
+          title: preferredTitle(e.media?.title, titleLanguage) ?? 'Unknown title',
           genres: e.media?.genres ?? [],
+          prequels: e.media?.relations ? relatedAnime(e.media.relations, 'PREQUEL') : null,
         })
       }
-    if (!list.hasNextChunk) return { name: list.user?.name ?? name, ratings: [...entries.values()] }
+    if (!list.hasNextChunk)
+      return { name: list.user?.name ?? name, titleLanguage, ratings: [...entries.values()] }
   }
 }
 
 interface Media {
   id: number
-  title: { english: string | null; romaji: string }
+  title: MediaTitles
   genres: string[]
   averageScore: number | null
-  startDate: { year: number | null }
+  startDate: { year: number | null; month: number | null; day: number | null }
   format: string
   episodes: number | null
   coverImage: { extraLarge: string }
+  relations: RelationEdges | null
 }
 interface Seed {
   id: number
@@ -127,32 +151,108 @@ interface Seed {
 interface Page<T> {
   Page: { media: T[] }
 }
-const fields =
-  'id title{english romaji} coverImage{extraLarge} genres averageScore startDate{year} format episodes'
-function anime(m: Media): Anime {
+const fields = `id title{${titleFields}} coverImage{extraLarge} genres averageScore startDate{year month day}
+  format episodes ${relationFields}`
+type CatalogAnime = Omit<Anime, 'title'> & { titles: MediaTitles; prequels: number[]; releaseDate: number }
+function anime(m: Media): CatalogAnime {
+  const { year, month, day } = m.startDate
   return {
     id: m.id,
-    title: m.title.english || m.title.romaji,
+    titles: m.title,
     cover: m.coverImage.extraLarge,
     genres: m.genres,
     average: m.averageScore,
-    year: m.startDate.year,
+    year,
     format: m.format,
     episodes: m.episodes,
+    prequels: relatedAnime(m.relations, 'PREQUEL'),
+    releaseDate: year ? year * 10000 + (month ?? 12) * 100 + (day ?? 31) : Number.MAX_SAFE_INTEGER,
   }
 }
 const eligible =
   'type:ANIME,isAdult:false,status_in:[FINISHED,RELEASING],format_in:[TV,TV_SHORT,ONA,OVA,MOVIE]'
 
+function loadGraph(query: Query, cache: Cache, ids: number[]) {
+  return cache.batch('graph', ids, 25, async (chunk) => {
+    const { Page } = await query<Page<MediaGraph>>(
+      `query($ids:[Int]){
+      Page(perPage:25){media(id_in:$ids){id status(version:2) source(version:3)
+        relations{edges{relationType(version:2) node{id type status(version:2)}}}
+      }}
+    }`,
+      { ids: chunk },
+    )
+    return Page.media.map(compactGraph)
+  })
+}
+
+function seasonSelector(ratings: WatchEntry[]) {
+  const watched = new Map(
+    ratings
+      .filter((r) => r.status === 'COMPLETED' || r.status === 'REPEATING')
+      .map((r) => [r.id, r.prequels]),
+  )
+  const families = new Map<number, number[] | null>()
+  function watchedRoots(id: number): number[] | null {
+    if (families.has(id)) return families.get(id)!
+    const prequels = watched.get(id)
+    if (!prequels) return null
+    families.set(id, null) // A cycle cannot establish a viewing order.
+    const roots = seriesRoots(id, prequels)
+    families.set(id, roots)
+    return roots
+  }
+  function seriesRoots(id: number, prequels: number[]): number[] | null {
+    if (!prequels.length) return [id]
+    const roots = new Set<number>()
+    for (const prequel of prequels) {
+      const previous = watchedRoots(prequel)
+      if (!previous) return null
+      for (const root of previous) roots.add(root)
+    }
+    return [...roots]
+  }
+
+  return (candidates: CatalogAnime[]) => {
+    const represented = new Set<number>()
+    const selected = new Set<number>()
+    // When several branches are next, keep the earliest release for the series.
+    for (const m of candidates.toSorted((a, b) => a.releaseDate - b.releaseDate || a.id - b.id)) {
+      const roots = seriesRoots(m.id, m.prequels)
+      if (!roots || roots.some((id) => represented.has(id))) continue
+      for (const id of roots) represented.add(id)
+      selected.add(m.id)
+    }
+    return candidates.filter((m) => selected.has(m.id))
+  }
+}
+
 export async function recommend(
   query: Query,
   cache: Cache,
-  ratings: Rating[],
+  ratings: WatchEntry[],
   progress: (status: string) => void,
+  titleLanguage?: TitleLanguage,
 ) {
   const budget = cache.production ? 150 : 24
   const seeds = favorites(ratings).slice(0, cache.production ? 24 : 5)
   const seen = new Set(ratings.map((r) => r.id))
+  const checked = new Set(ratings.filter((r) => r.status === 'DROPPED').map((r) => r.id))
+  let frontier = [...checked]
+  if (frontier.length) progress('Checking sequels of dropped anime…')
+  while (frontier.length) {
+    const graph = await loadGraph(query, cache, frontier)
+    frontier = []
+    for (const { sequels } of graph) {
+      for (const id of sequels) {
+        seen.add(id)
+        if (checked.has(id)) continue
+        checked.add(id)
+        frontier.push(id)
+      }
+    }
+  }
+
   const votes: Record<number, Vote[]> = {}
   progress('Finding connections to your favorites…')
   const links = await cache.batch(
@@ -194,12 +294,14 @@ export async function recommend(
     )
     return Page.media.map(anime)
   })
+  const selectSeasons = seasonSelector(ratings)
+  let selected = selectSeasons(candidates)
   // A small genre-based fallback handles new accounts or sparse social links.
-  if (candidates.length < budget) {
+  if (selected.length < budget) {
     const genre = seeds[0]?.genres[0]
-    for (let page = 1; page <= (cache.production ? 6 : 1) && candidates.length < budget; page++) {
-      const key = 'v1:' + (genre ?? 'all') + ':' + page
-      let popular = cache.read<Anime[]>('discovery', key)
+    for (let page = 1; page <= (cache.production ? 6 : 1) && selected.length < budget; page++) {
+      const key = 'v3:' + (genre ?? 'all') + ':' + page
+      let popular = cache.read<CatalogAnime[]>('discovery', key)
       if (!popular) {
         const { Page } = await query<Page<Media>>(
           `query($genre:String,$page:Int){
@@ -212,31 +314,24 @@ export async function recommend(
         cache.prune()
       }
       for (const m of popular)
-        if (!seen.has(m.id) && !ids.has(m.id) && candidates.length < budget) {
+        if (!seen.has(m.id) && !ids.has(m.id)) {
           candidates.push(m)
           ids.add(m.id)
         }
+      selected = selectSeasons(candidates)
       if (popular.length < 24) break
     }
   }
-  return rank({ ratings, candidates, votes })
+  return rank({
+    ratings,
+    candidates: selected.slice(0, budget).map(({ prequels, releaseDate, ...m }) => ({
+      ...m,
+      title: preferredTitle(m.titles, titleLanguage) ?? 'Unknown title',
+    })),
+    votes,
+  })
 }
 
 export async function checkComplete(query: Query, cache: Cache, roots: number[]) {
-  return verify(
-    roots,
-    (ids) =>
-      cache.batch('graph', ids, 25, async (chunk) => {
-        const { Page } = await query<Page<MediaGraph>>(
-          `query($ids:[Int]){
-      Page(perPage:25){media(id_in:$ids){id status(version:2) source(version:3)
-        relations{edges{relationType(version:2) node{id status(version:2)}}}
-      }}
-    }`,
-          { ids: chunk },
-        )
-        return Page.media.map(compactGraph)
-      }),
-    cache.production ? 1200 : 60,
-  )
+  return verify(roots, (ids) => loadGraph(query, cache, ids), cache.production ? 1200 : 60)
 }

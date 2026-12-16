@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Anilist, Cover, Guide, Modal, Switch } from './components.tsx'
 import { createRoot } from 'react-dom/client'
 import {
+  ArrowDownWideNarrow,
   ArrowUpRight,
+  Ban,
   Bookmark,
   Check,
   ChevronDown,
@@ -13,6 +15,7 @@ import {
   LoaderCircle,
   LogOut,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -20,7 +23,8 @@ import {
   Users,
   UserRound,
 } from 'lucide-react'
-import type { Anime, Engine, Feed, PickResult } from './model.ts'
+import type { Anime, Engine, ExcludedAnime, Feed, PickResult, Preferences } from './model.ts'
+import { preferredTitle } from './titles.ts'
 import '@fontsource-variable/dm-sans'
 import '@fontsource-variable/outfit'
 import './style.css'
@@ -32,7 +36,7 @@ function readSaved(key: string): Anime[] {
     return []
   }
 }
-async function api(path: string, body?: object): Promise<Feed> {
+async function api(path: string, body?: object): Promise<Feed | Pick<Feed, 'progress'>> {
   const response = await fetch(
     '/api/' + path,
     body
@@ -43,16 +47,17 @@ async function api(path: string, body?: object): Promise<Feed> {
   if (!response.ok) throw new Error(data.error || 'Request failed. Please try again.')
   return data
 }
-const defaults = { genre: 'All genres', format: 'All formats', sort: 'Best match' }
-type Panel = 'help' | 'signin' | 'account' | 'filters' | 'complete' | null
+const defaults: Record<'genres' | 'formats', string[]> = { genres: [], formats: [] }
+const sortOptions = ['Best match', 'Highest rated', 'Newest'] as const
+type Panel = 'help' | 'signin' | 'account' | 'exclusions' | 'filters' | 'sort' | 'complete' | null
 function App() {
   const [feed, setFeed] = useState<Feed>()
   const [error, setError] = useState(
     location.search.includes('auth=') ? 'AniList sign-in didn’t finish. Please try again.' : '',
   )
   const [engine, setEngine] = useState<Engine>('taste')
-  const [complete, setComplete] = useState(false)
-  const [blind, setBlind] = useState(() => {
+  const [publicComplete, setPublicComplete] = useState(false)
+  const [publicBlind, setPublicBlind] = useState(() => {
     try {
       return localStorage.getItem('blind') === 'true'
     } catch {
@@ -61,52 +66,80 @@ function App() {
   })
   useEffect(() => {
     try {
-      localStorage.setItem('blind', String(blind))
+      localStorage.setItem('blind', String(publicBlind))
     } catch {
       /* Private browsing may disable storage. */
     }
-  }, [blind])
+  }, [publicBlind])
   const [viewSaved, setViewSaved] = useState(false)
   const [filters, setFilters] = useState(defaults)
+  const [sort, setSort] = useState<(typeof sortOptions)[number]>('Best match')
   const [panel, setPanel] = useState<Panel>(null)
-  const [selection, setSelection] = useState<Anime | PickResult | null>(null)
+  const [selected, setSelection] = useState<Anime | PickResult | null>(null)
   const [username, setUsername] = useState('')
   const [limit, setLimit] = useState(20)
   const [busy, setBusy] = useState(false)
+  const account = feed?.account
+  const excluded = new Set(account?.excluded.map((anime) => anime.id))
+  const complete = feed?.publicList ? publicComplete : (account?.preferences.complete ?? false)
+  const blind = feed?.publicList ? publicBlind : (account?.preferences.blind ?? false)
+  const preferencesDisabled = !feed?.publicList && (busy || !account)
   const key = feed?.name ? 'animepls:saved:' + (feed.publicList ? 'public:' : 'account:') + feed.name : null
   const [saved, setSaved] = useState<Anime[]>([])
   useEffect(() => setSaved(key ? readSaved(key) : []), [key])
   const version = useRef(0)
   async function load(path = 'feed', body?: object) {
     const id = ++version.current
+    const keepPanel = path === 'preferences' || path === 'exclusions' || path === 'complete'
     setBusy(true)
     try {
       const data = await api(path, body)
       if (id !== version.current) return
-      if (feed && !data.rankings) {
-        setFeed({ ...feed, progress: data.progress })
+      if (!('rankings' in data)) {
+        setFeed((previous) => previous && { ...previous, progress: data.progress })
         return
       }
-      if (feed?.name && !data.name) {
-        setSelection(null)
+      const disconnected = feed?.name && !data.name
+      const switchedAccount = account && account.id !== data.account?.id
+      if (disconnected || switchedAccount) setSelection(null)
+      if (disconnected || switchedAccount || path === 'public' || path === 'logout') {
         setViewSaved(false)
-        setComplete(false)
+        setPublicComplete(false)
+        setFilters(defaults)
+        setSort('Best match')
       }
       setFeed(data)
       if (body) {
-        setPanel(null)
+        if (!keepPanel) setPanel(null)
         setError('')
-        if (path === 'public' || path === 'logout') {
-          setComplete(false)
-          setViewSaved(false)
-          setFilters(defaults)
-        }
       }
+      return data
     } catch (e) {
+      if (id !== version.current) return
       setError(e instanceof Error ? e.message : 'Couldn’t connect. Try again.')
-      setPanel(null)
+      if (!keepPanel) setPanel(null)
     } finally {
       if (id === version.current) setBusy(false)
+    }
+  }
+  async function toggleExclusion(anime: ExcludedAnime) {
+    if (!account || busy) return
+    const hide = !excluded.has(anime.id)
+    const updated = await load('exclusions', {
+      accountId: account.id,
+      id: anime.id,
+      title: anime.title,
+      excluded: hide,
+    })
+    if (updated && hide && !viewSaved)
+      setSelection((previous) => (previous?.id === anime.id ? null : previous))
+  }
+  function setPreference(field: keyof Preferences, value: boolean) {
+    if (feed?.publicList) {
+      if (field === 'complete') setPublicComplete(value)
+      else setPublicBlind(value)
+    } else if (account && !busy) {
+      void load('preferences', { accountId: account.id, field, value })
     }
   }
   useEffect(() => {
@@ -116,37 +149,42 @@ function App() {
   useEffect(() => {
     if (!feed || busy || error) return
     if (feed.progress) {
-      const timer = setTimeout(() => load('feed?poll=1'), 2500)
+      const timer = setTimeout(() => load('feed?poll=' + (account?.id ?? 'pending')), 2500)
       return () => clearTimeout(timer)
     }
     if (feed.name && complete && !feed.verified && !feed.error) void load('complete', {})
   }, [feed, busy, complete, error])
   const current = feed?.rankings[engine] ?? []
-  const source: (Anime | PickResult)[] = viewSaved
-    ? saved.map((s) => current.find((m) => m.id === s.id) ?? s)
-    : current
-  const genres = [...new Set(source.flatMap((m) => m.genres))].sort()
-  const formats = [...new Set(source.map((m) => m.format))].sort()
+  function refreshAnime(anime: Anime): Anime | PickResult {
+    return (
+      current.find((m) => m.id === anime.id) ?? {
+        ...anime,
+        title: preferredTitle(anime.titles, feed?.titleLanguage) ?? anime.title,
+      }
+    )
+  }
+  const selection = selected && refreshAnime(selected)
+  const source = viewSaved ? saved.map(refreshAnime) : current.filter((m) => !excluded.has(m.id))
+  const genres = [...new Set([...filters.genres, ...source.flatMap((m) => m.genres)])].sort()
+  const formats = [...new Set([...filters.formats, ...source.map((m) => m.format)])].sort()
   const visible = source.filter(
     (m) =>
       (!complete || ('complete' in m && m.complete)) &&
-      (filters.genre === defaults.genre || m.genres.includes(filters.genre)) &&
-      (filters.format === defaults.format || m.format === filters.format),
+      (!filters.genres.length || m.genres.some((genre) => filters.genres.includes(genre))) &&
+      (!filters.formats.length || filters.formats.includes(m.format)),
   )
-  if (filters.sort === 'Highest rated') visible.sort((a, b) => (b.average ?? 0) - (a.average ?? 0))
-  if (viewSaved && filters.sort === defaults.sort)
+  if (sort === 'Highest rated') visible.sort((a, b) => (b.average ?? 0) - (a.average ?? 0))
+  if (viewSaved && sort === 'Best match')
     visible.sort((a, b) => ('match' in b ? b.match : 0) - ('match' in a ? a.match : 0))
-  if (filters.sort === 'Newest') visible.sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
-  const active = Object.keys(defaults).filter(
-    (k) => filters[k as keyof typeof defaults] !== defaults[k as keyof typeof defaults],
-  ).length
+  if (sort === 'Newest') visible.sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+  const active = filters.genres.length + filters.formats.length
   const isSaved = (m: Anime) => saved.some((item) => item.id === m.id)
   function save(m: Anime) {
     if (!key) return
-    const { id, title, cover, year, format, episodes, genres, average } = m
+    const { id, title, titles, cover, year, format, episodes, genres, average } = m
     const items = isSaved(m)
       ? saved.filter((item) => item.id !== m.id)
-      : [{ id, title, cover, year, format, episodes, genres, average }, ...saved]
+      : [{ id, title, titles, cover, year, format, episodes, genres, average }, ...saved]
     try {
       localStorage.setItem(key, JSON.stringify(items))
       setSaved(items)
@@ -157,6 +195,7 @@ function App() {
   function browse(saved: boolean) {
     setViewSaved(saved)
     setFilters(defaults)
+    setSort('Best match')
     setLimit(20)
   }
   function surprise() {
@@ -266,7 +305,11 @@ function App() {
             </div>
             <div className="controls">
               <div className="completion">
-                <Switch value={complete} onChange={setComplete}>
+                <Switch
+                  value={complete}
+                  disabled={preferencesDisabled}
+                  onChange={(value) => setPreference('complete', value)}
+                >
                   Complete series only
                 </Switch>
                 <button
@@ -277,16 +320,30 @@ function App() {
                   <Info />
                 </button>
               </div>
-              <Switch value={blind} onChange={setBlind}>
+              <Switch
+                value={blind}
+                disabled={preferencesDisabled}
+                onChange={(value) => setPreference('blind', value)}
+              >
                 Blind mode
               </Switch>
-              <button
-                className={'outline filter' + (active ? ' applied' : '')}
-                onClick={() => setPanel('filters')}
-              >
-                <SlidersHorizontal />
-                Filters{active > 0 && <small>{active}</small>}
-              </button>
+              <div className="filter-actions">
+                <button
+                  className={'outline filter' + (active ? ' applied' : '')}
+                  onClick={() => setPanel('filters')}
+                >
+                  <SlidersHorizontal />
+                  Filters{active > 0 && <small>{active}</small>}
+                </button>
+                <button
+                  className={'outline sort' + (sort !== 'Best match' ? ' applied' : '')}
+                  aria-label="Sort by"
+                  title={'Sort by · ' + sort}
+                  onClick={() => setPanel('sort')}
+                >
+                  <ArrowDownWideNarrow />
+                </button>
+              </div>
             </div>
           </section>
         )}
@@ -295,6 +352,7 @@ function App() {
             {error || feed?.error}
             <button
               className="inline"
+              disabled={busy}
               onClick={() => {
                 setError('')
                 if (feed?.error)
@@ -342,14 +400,30 @@ function App() {
                 )}
               </button>
               {!blind && (
-                <button
-                  aria-label={(isSaved(m) ? 'Unsave ' : 'Save ') + m.title}
-                  aria-pressed={isSaved(m)}
-                  className="bookmark icon"
-                  onClick={() => save(m)}
-                >
-                  <Bookmark />
-                </button>
+                <div className="card-actions">
+                  {account && (
+                    <button
+                      aria-label={(excluded.has(m.id) ? 'Restore ' : 'Exclude ') + m.title}
+                      title={
+                        excluded.has(m.id) ? 'Restore to recommendations' : 'Exclude from recommendations'
+                      }
+                      aria-pressed={excluded.has(m.id)}
+                      className="exclude icon"
+                      disabled={busy}
+                      onClick={() => void toggleExclusion(m)}
+                    >
+                      <Ban />
+                    </button>
+                  )}
+                  <button
+                    aria-label={(isSaved(m) ? 'Unsave ' : 'Save ') + m.title}
+                    aria-pressed={isSaved(m)}
+                    className="bookmark icon"
+                    onClick={() => save(m)}
+                  >
+                    <Bookmark />
+                  </button>
+                </div>
               )}
             </article>
           ))}
@@ -375,15 +449,18 @@ function App() {
             ) : (
               <>
                 <h2>No matching anime</h2>
-                <button
-                  className="inline"
-                  onClick={() => {
-                    setFilters(defaults)
-                    setComplete(false)
-                  }}
-                >
-                  Clear filters
-                </button>
+                {(active > 0 || complete) && (
+                  <button
+                    className="inline"
+                    disabled={complete && preferencesDisabled}
+                    onClick={() => {
+                      setFilters(defaults)
+                      if (complete) setPreference('complete', false)
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -398,7 +475,12 @@ function App() {
         </footer>
       </main>
       {panel && (
-        <Modal label={panel} close={close}>
+        <Modal
+          key={panel}
+          label={panel === 'sort' ? 'Sort by' : panel === 'exclusions' ? 'Excluded anime' : panel}
+          className={panel === 'filters' ? 'filters-dialog' : undefined}
+          close={close}
+        >
           {panel === 'signin' && (
             <>
               <h2>Connect AniList</h2>
@@ -446,14 +528,49 @@ function App() {
                 {feed?.publicList ? 'Viewing a public list' : 'Signed in with AniList'}
                 {feed?.synced && ' · Last synced ' + new Date(feed.synced).toLocaleString()}
               </p>
-              <button className="primary" disabled={!!syncing} onClick={() => load('sync', {})}>
+              <button className="primary" disabled={busy || !!syncing} onClick={() => load('sync', {})}>
                 <RefreshCw />
                 Sync list
               </button>
-              <button className="outline" onClick={() => load('logout', {})}>
+              {account && (
+                <button className="outline" onClick={() => setPanel('exclusions')}>
+                  <Ban />
+                  Excluded anime
+                </button>
+              )}
+              <button className="outline" disabled={busy} onClick={() => load('logout', {})}>
                 <LogOut />
                 {feed?.publicList ? 'Disconnect' : 'Sign out'}
               </button>
+            </>
+          )}
+          {panel === 'exclusions' && (
+            <>
+              <h2>Excluded anime</h2>
+              {error && <p role="alert">{error}</p>}
+              {account?.excluded.length ? (
+                <ul className="exclusions">
+                  {account.excluded.map((anime) => {
+                    const title = current.find((m) => m.id === anime.id)?.title ?? anime.title
+                    return (
+                      <li key={anime.id}>
+                        <span>{title}</span>
+                        <button
+                          className="inline"
+                          aria-label={'Restore ' + title}
+                          disabled={busy}
+                          onClick={() => void toggleExclusion(anime)}
+                        >
+                          <RotateCcw />
+                          Restore
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : (
+                <p>You haven’t excluded any anime.</p>
+              )}
             </>
           )}
           {panel === 'help' && <Guide />}
@@ -473,31 +590,63 @@ function App() {
           {panel === 'filters' && (
             <>
               <h2>Filters</h2>
-              {(
-                [
-                  ['genre', 'Genre', [defaults.genre, ...genres]],
-                  ['format', 'Format', [defaults.format, ...formats]],
-                  ['sort', 'Sort by', [defaults.sort, 'Highest rated', 'Newest']],
-                ] as const
-              ).map(([key, name, values]) => (
-                <label key={key}>
-                  {name}
-                  <select
-                    value={filters[key]}
-                    onChange={(e) => setFilters({ ...filters, [key]: e.target.value })}
-                  >
-                    {values.map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-              ))}
+              <div className="filter-options">
+                {(
+                  [
+                    ['genres', 'Genres', genres],
+                    ['formats', 'Formats', formats],
+                  ] as const
+                ).map(([key, name, values]) => (
+                  <section className="filter-group" aria-labelledby={'filter-' + key} key={key}>
+                    <h3 id={'filter-' + key}>{name}</h3>
+                    <div className="checkbox-list">
+                      {values.map((value) => (
+                        <label key={value}>
+                          <input
+                            type="checkbox"
+                            checked={filters[key].includes(value)}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setFilters((previous) => ({
+                                ...previous,
+                                [key]: checked
+                                  ? [...previous[key], value]
+                                  : previous[key].filter((item) => item !== value),
+                              }))
+                            }}
+                          />
+                          {value.replaceAll('_', ' ')}
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
               <button className="primary" onClick={close}>
                 Show {visible.length} {visible.length === 1 ? 'title' : 'titles'}
               </button>
               <button className="outline" onClick={() => setFilters(defaults)}>
                 Reset filters
               </button>
+            </>
+          )}
+          {panel === 'sort' && (
+            <>
+              <h2>Sort by</h2>
+              {sortOptions.map((option) => (
+                <button
+                  key={option}
+                  aria-pressed={sort === option}
+                  className={'outline sort-option' + (sort === option ? ' applied' : '')}
+                  onClick={() => {
+                    setSort(option)
+                    close()
+                  }}
+                >
+                  {option}
+                  {sort === option && <Check />}
+                </button>
+              ))}
             </>
           )}
         </Modal>
@@ -553,6 +702,13 @@ function App() {
             {isSaved(selection) ? <Check /> : <Bookmark />}
             {isSaved(selection) ? 'Saved' : 'Save'}
           </button>
+          {account && (
+            <button className="outline" disabled={busy} onClick={() => void toggleExclusion(selection)}>
+              {excluded.has(selection.id) ? <RotateCcw /> : <Ban />}
+              {excluded.has(selection.id) ? 'Restore to recommendations' : 'Exclude from recommendations'}
+            </button>
+          )}
+          {error && <p role="alert">{error}</p>}
           <a
             className="outline"
             href={'https://anilist.co/anime/' + selection.id}

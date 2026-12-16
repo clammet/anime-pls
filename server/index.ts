@@ -4,10 +4,12 @@ import type { Request, Response } from 'express'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { Feed } from '../src/model.ts'
 import { Cache } from './cache.ts'
 import { createCoverLoader } from './covers.ts'
-import { client, request, readList, recommend, checkComplete, SyncError } from './anilist.ts'
+import { preferenceStore } from './preferences.ts'
+import { client, request, readViewer, readList, recommend, checkComplete, SyncError } from './anilist.ts'
 
 const production = process.argv.includes('--production')
 const {
@@ -24,6 +26,9 @@ mkdirSync(CACHE_DIR, { recursive: true })
 const cache = new Cache(
   join(CACHE_DIR, production ? 'recommendations.sqlite' : 'development.sqlite'),
   production,
+)
+const preferences = preferenceStore(
+  new DatabaseSync(join(CACHE_DIR, production ? 'preferences.sqlite' : 'development-preferences.sqlite')),
 )
 const loadCover = createCoverLoader(cache)
 const app = express()
@@ -51,7 +56,14 @@ const blank = {
 }
 const guest: Feed = { ...blank, rankings: { taste: [], community: [] } }
 
-type Session = { feed: Feed; token?: string; expires: number; controller: AbortController; lastSync: number }
+type Session = {
+  feed: Feed
+  token?: string
+  accountId?: number
+  expires: number
+  controller: AbortController
+  lastSync: number
+}
 const sessions = new Map<string, Session>()
 const cookie = { httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'lax' as const, path: '/' }
 const nonce = () => randomBytes(32).toString('hex')
@@ -76,6 +88,18 @@ function current(req: Request) {
   }
   return s
 }
+function sessionFeed(s?: Session): Feed {
+  if (!s) return guest
+  if (!s.accountId) return s.feed
+  return {
+    ...s.feed,
+    account: {
+      id: s.accountId,
+      preferences: preferences.read(s.accountId),
+      excluded: preferences.excluded(s.accountId),
+    },
+  }
+}
 setInterval(() => {
   for (const [id, s] of sessions) if (s.expires < Date.now()) remove(id)
   cache.prune()
@@ -99,11 +123,27 @@ async function run(s: Session, complete = false) {
     } else {
       s.lastSync = Date.now()
       feed.progress = 'Syncing your AniList scores…'
-      const { name, ratings } = await readList(query, feed.name!, s.token)
+      if (s.token && !s.accountId) {
+        const viewer = await readViewer(query, s.token)
+        s.accountId = viewer.id
+        feed.name = viewer.name
+      }
+      const { name, ratings, titleLanguage } = await readList(
+        query,
+        { id: s.accountId, name: feed.name! },
+        s.token,
+      )
       feed.name = name
-      const rankings = await recommend(query, cache, ratings, (message) => (feed.progress = message))
+      const rankings = await recommend(
+        query,
+        cache,
+        ratings,
+        (message) => (feed.progress = message),
+        titleLanguage,
+      )
       Object.assign(feed, {
         rankings,
+        titleLanguage,
         verified: false,
         synced: Date.now(),
         count: ratings.length,
@@ -166,9 +206,10 @@ app.get('/auth/callback', async (req, res) => {
   }
 })
 app.get('/api/feed', (req, res) => {
-  const feed = current(req)?.feed ?? guest
-  if (req.query.poll && feed.progress) return res.json({ progress: feed.progress })
-  res.json(feed)
+  const s = current(req)
+  if (s?.feed.progress && req.query.poll === String(s.accountId ?? 'pending'))
+    return res.json({ progress: s.feed.progress })
+  res.json(sessionFeed(s))
 })
 app.get('/api/cover/:filename', async (req, res) => {
   if (!current(req)) return res.sendStatus(404)
@@ -205,7 +246,43 @@ app.post(['/api/sync', '/api/complete'], (req, res) => {
       return res.status(429).json({ error: 'Please wait a minute between syncs.' })
     void run(s, complete)
   }
-  res.json(s.feed)
+  res.json(sessionFeed(s))
+})
+app.post('/api/preferences', (req, res) => {
+  const s = current(req)
+  if (!s?.accountId || s.accountId !== req.body?.accountId)
+    return res
+      .status(401)
+      .json({ error: 'Your account changed or your session expired. Refresh and try again.' })
+  const { field, value } = req.body
+  if ((field !== 'blind' && field !== 'complete') || typeof value !== 'boolean')
+    return res.status(400).json({ error: 'Invalid preference.' })
+  try {
+    preferences.write(s.accountId, field, value)
+    res.json(sessionFeed(s))
+  } catch {
+    res.status(500).json({ error: 'Couldn’t save your preference. Try changing it again.' })
+  }
+})
+app.post('/api/exclusions', (req, res) => {
+  const s = current(req)
+  if (!s?.accountId || s.accountId !== req.body?.accountId)
+    return res
+      .status(401)
+      .json({ error: 'Your account changed or your session expired. Refresh and try again.' })
+  const { id, excluded, title } = req.body
+  if (!Number.isSafeInteger(id) || id <= 0 || typeof excluded !== 'boolean')
+    return res.status(400).json({ error: 'Invalid exclusion.' })
+  const name = s.feed.rankings.taste.find((anime) => anime.id === id)?.title ?? title
+  if (excluded && (typeof name !== 'string' || !name.trim() || name.length > 1000))
+    return res.status(400).json({ error: 'Invalid anime title.' })
+  try {
+    if (excluded) preferences.exclude(s.accountId, { id, title: name.trim() })
+    else preferences.restore(s.accountId, id)
+    res.json(sessionFeed(s))
+  } catch {
+    res.status(500).json({ error: 'Couldn’t update your excluded anime. Try again.' })
+  }
 })
 app.post('/api/logout', (req, res) => {
   remove(getCookie(req, 'session'))

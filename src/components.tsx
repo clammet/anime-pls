@@ -28,21 +28,39 @@ export function Anilist() {
 }
 export function Switch({
   value,
+  disabled,
   onChange,
   children,
 }: {
   value: boolean
+  disabled?: boolean
   onChange: (v: boolean) => void
   children: ReactNode
 }) {
   return (
-    <button role="switch" aria-checked={value} className="switch" onClick={() => onChange(!value)}>
+    <button
+      role="switch"
+      aria-checked={value}
+      className="switch"
+      disabled={disabled}
+      onClick={() => onChange(!value)}
+    >
       <span className="track" />
       {children}
     </button>
   )
 }
-export function Modal({ close, children, label }: { close: () => void; children: ReactNode; label: string }) {
+export function Modal({
+  close,
+  children,
+  label,
+  className,
+}: {
+  close: () => void
+  children: ReactNode
+  label: string
+  className?: string
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
@@ -51,6 +69,7 @@ export function Modal({ close, children, label }: { close: () => void; children:
   return (
     <dialog
       ref={ref}
+      className={className}
       aria-label={label}
       onCancel={close}
       onClick={(e) => {

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { coverFilename } from '../src/cover-url.ts'
 
 const day = 86400000
+const versions: Record<string, number> = { anime: 3, graph: 2 }
 type CoverMetadata = { content_type: string; expires: number }
 // Public data only. Each projection has its own version, freshness and budget.
 // Schema changes to one projection leave unrelated records intact.
@@ -138,15 +139,16 @@ export class Cache {
   ) {
     const found = new Map<number, T>()
     const missing: number[] = []
+    const prefix = 'v' + (versions[kind] ?? 1) + ':'
     for (const id of new Set(ids)) {
-      const row = this.read<T | null>(kind, 'v1:' + id, kind === 'links' ? 3 * day : day)
+      const row = this.read<T | null>(kind, prefix + id, kind === 'links' ? 3 * day : day)
       if (row === undefined) missing.push(id)
       else if (row) found.set(id, row)
     }
     for (let i = 0; i < missing.length; i += size) {
       const chunk = missing.slice(i, i + size)
       for (const row of await load(chunk)) found.set(row.id, row)
-      for (const id of chunk) this.write(kind, 'v1:' + id, found.get(id) ?? null)
+      for (const id of chunk) this.write(kind, prefix + id, found.get(id) ?? null)
       this.prune()
     }
     return [...found.values()]

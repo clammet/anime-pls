@@ -2,23 +2,36 @@ export interface Chain {
   id: number
   finished: boolean
   next: number[]
+  sequels: number[]
+}
+export interface RelationEdges {
+  edges: { relationType: string; node: { id: number; type: string; status?: string | null } | null }[]
 }
 export interface MediaGraph {
   id: number
-  type: string
   status: string | null
   source: string | null
-  relations: { edges: { relationType: string; node: { id: number; status: string | null } | null }[] }
+  relations: RelationEdges | null
+}
+
+export function relatedAnime(relations: RelationEdges | null | undefined, type: 'PREQUEL' | 'SEQUEL') {
+  return (
+    relations?.edges?.flatMap(({ relationType, node }) =>
+      relationType === type && node?.type === 'ANIME' ? [node.id] : [],
+    ) ?? []
+  )
 }
 
 export function compactGraph(m: MediaGraph): Chain {
   const edges = m.relations?.edges?.filter((e) => ['SEQUEL', 'SOURCE'].includes(e.relationType))
+  const sequels = relatedAnime(m.relations, 'SEQUEL')
   // An adaptation without a linked source can't be verified.
   const sourceKnown = m.source === 'ORIGINAL' || edges?.some((e) => e.relationType === 'SOURCE')
-  const finished = Boolean(
-    m.status === 'FINISHED' && sourceKnown && edges?.every((e) => e.node?.status === 'FINISHED'),
-  )
-  return { id: m.id, finished, next: finished ? edges.map((e) => e.node!.id) : [] }
+  const next =
+    m.status === 'FINISHED' && sourceKnown && edges?.every((e) => e.node?.status === 'FINISHED')
+      ? edges.map((e) => e.node!.id)
+      : undefined
+  return { id: m.id, finished: next !== undefined, next: next ?? [], sequels }
 }
 
 // Breadth-first requests use the same batch for multiple roots. Missing data,
