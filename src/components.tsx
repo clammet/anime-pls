@@ -113,7 +113,10 @@ export function Guide() {
         <EyeOff />
         Blind mode
       </h3>
-      <p>See just the cover and title. Switch it off to see scores and reasons.</p>
+      <p>
+        Hide scores and recommendation details. Bookmarks stay available, and signed-in users can still
+        exclude titles.
+      </p>
     </>
   )
 }

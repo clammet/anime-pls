@@ -51,3 +51,21 @@ test('cover loader shares downloads and stores only cacheable AniList images', a
   assert.equal(cache.readCover(uncachedFilename), undefined)
   assert.equal(existsSync(join(directory, 'development-covers', uncachedFilename)), false)
 })
+
+test('cover loader accepts a Sakura Quest-sized image and bounds downloads without a content length', async (t) => {
+  const filename = 'bx97903-x34aD15XP8hZ.jpg'
+  const size = 5_726_771
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const headers = { 'Content-Type': 'image/jpeg' }
+    if (url === coverCdn + filename) {
+      return new Response(new Uint8Array(size), { headers: { ...headers, 'Content-Length': String(size) } })
+    }
+    return new Response(new Uint8Array(8 * 1024 * 1024 + 1), { headers })
+  })
+  const cache = new Cache(':memory:', false)
+  t.after(() => cache.db.close())
+  const load = createCoverLoader(cache)
+
+  assert.equal((await load(filename))?.bytes.length, size)
+  assert.equal(await load('bx456-oversized.jpg'), undefined)
+})

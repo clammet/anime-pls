@@ -57,7 +57,7 @@ Each sync reads the whole anime list in chunks of 500, normalizes scores to 100 
 - **Taste Match** builds a weighted genre profile. Scores above 60 increase affinity and lower scores reduce it. Unrated completions and drops provide weaker signals. The engine normalizes genre support and blends genre fit (45%) with the AniList average (55%).
 - **Community** sums log-scaled recommendation votes weighted by the user's opinion of each seed. The strongest connection in the pool earns 45 points. The AniList average contributes up to 55 more. Without evidence, each engine falls back to the AniList average. Match percentages are ranking scores, not probabilities.
 - **Complete series only** follows AniList's version 2 SOURCE and SEQUEL edges recursively, including sequels of source material and sources of sequels. Every visited work must be FINISHED. Missing links for adaptations, unknown statuses, cycles, out-of-budget branches and hiatuses fail closed. Spin-offs, alternative versions and side stories don't count. This cannot detect unannounced sequels or prove full adaptation.
-- **Blind mode** hides all recommendation details except covers and titles. Open a normal card for the score breakdown.
+- **Blind mode** shows covers and titles while hiding scores and recommendation details. Bookmarks stay available, and signed-in users can still exclude titles.
 
 ## Cache and traffic
 
@@ -74,7 +74,7 @@ There is no catalog crawl. A single queue spaces upstream requests at least ten 
 
 Development and production use separate SQLite files. Public projections are keyed by kind, version and ID or query page. Only missing or stale rows are fetched in batches. Seed links expire after three days and other projections after one day. Pruning removes excess and old rows. For a field change, bump only the affected key version.
 
-The app fetches [AniList cover URLs](https://github.com/AniList/docs/blob/master/docs/reference/object/mediacoverimage.md) as the browser requests them. Image files live under `CACHE_DIR/recommendations-covers` in production and `CACHE_DIR/development-covers` locally. SQLite tracks each file's name, content type and expiry. The server caps the CDN's cache lifetime at seven days and removes expired or evicted files. Concurrent misses for the same image share one download. The frontend build contains only the app icon.
+The app fetches [AniList cover URLs](https://github.com/AniList/docs/blob/master/docs/reference/object/mediacoverimage.md) as the browser requests them, with an 8 MiB limit per cover. Image files live under `CACHE_DIR/recommendations-covers` in production and `CACHE_DIR/development-covers` locally. SQLite tracks each file's name, content type and expiry. The server caps the CDN's cache lifetime at seven days and removes expired or evicted files. Concurrent misses for the same image share one download. The frontend build contains only the app icon.
 
 ## Tests
 

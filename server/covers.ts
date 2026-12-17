@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { coverCdn, coverFilename } from '../src/cover-url.ts'
 import type { Cache } from './cache.ts'
 
-const maxBytes = 1024 * 1024
+const maxBytes = 8 * 1024 * 1024
 const maxAge = 7 * 86400
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 type Image = NonNullable<ReturnType<Cache['readCover']>>

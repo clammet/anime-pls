@@ -399,32 +399,28 @@ function App() {
                   </div>
                 )}
               </button>
-              {!blind && (
-                <div className="card-actions">
-                  {account && (
-                    <button
-                      aria-label={(excluded.has(m.id) ? 'Restore ' : 'Exclude ') + m.title}
-                      title={
-                        excluded.has(m.id) ? 'Restore to recommendations' : 'Exclude from recommendations'
-                      }
-                      aria-pressed={excluded.has(m.id)}
-                      className="exclude icon"
-                      disabled={busy}
-                      onClick={() => void toggleExclusion(m)}
-                    >
-                      <Ban />
-                    </button>
-                  )}
+              <div className="card-actions">
+                {account && (
                   <button
-                    aria-label={(isSaved(m) ? 'Unsave ' : 'Save ') + m.title}
-                    aria-pressed={isSaved(m)}
-                    className="bookmark icon"
-                    onClick={() => save(m)}
+                    aria-label={(excluded.has(m.id) ? 'Restore ' : 'Exclude ') + m.title}
+                    title={excluded.has(m.id) ? 'Restore to recommendations' : 'Exclude from recommendations'}
+                    aria-pressed={excluded.has(m.id)}
+                    className="exclude icon"
+                    disabled={busy}
+                    onClick={() => void toggleExclusion(m)}
                   >
-                    <Bookmark />
+                    <Ban />
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  aria-label={(isSaved(m) ? 'Unsave ' : 'Save ') + m.title}
+                  aria-pressed={isSaved(m)}
+                  className="bookmark icon"
+                  onClick={() => save(m)}
+                >
+                  <Bookmark />
+                </button>
+              </div>
             </article>
           ))}
         </div>
