@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Anilist, Cover, Guide, Modal, Switch } from './components.tsx'
+import { Anilist, Cover, Guide, Modal, SpoilerTags, Switch } from './components.tsx'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowDownWideNarrow,
@@ -392,7 +392,7 @@ function App() {
                     </span>
                     <i />
                     {taste
-                      ? m.affinity + '% genre affinity'
+                      ? m.affinity + '% taste fit'
                       : m.links.length
                         ? m.links.reduce((n, l) => n + l.votes, 0) + ' votes'
                         : 'AniList rating'}
@@ -676,11 +676,16 @@ function App() {
                     {selection.average && '/100'}
                   </p>
                   {taste ? (
-                    <p>
-                      Genre affinity {selection.affinity > 0 ? '+' : ''}
-                      {selection.affinity}%
-                      {selection.shared.length > 0 && ' · ' + selection.shared.join(', ')}
-                    </p>
+                    <>
+                      <p>
+                        Taste fit {selection.affinity > 0 ? '+' : ''}
+                        {selection.affinity}%
+                      </p>
+                      {selection.shared.length > 0 && <p>Matching genres · {selection.shared.join(', ')}</p>}
+                      {selection.sharedTags.length > 0 && (
+                        <p>Matching tags · {selection.sharedTags.join(', ')}</p>
+                      )}
+                    </>
                   ) : selection.links.length ? (
                     selection.links.map((l) => (
                       <p key={l.title}>
@@ -689,6 +694,9 @@ function App() {
                     ))
                   ) : (
                     <p>No direct links to your favorites. Ranked by AniList score.</p>
+                  )}
+                  {selection.spoilerTags.length > 0 && (
+                    <SpoilerTags key={selection.id} tags={selection.spoilerTags} />
                   )}
                 </>
               )}

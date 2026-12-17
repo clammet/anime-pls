@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Anime, Rating, Vote } from '../src/model.ts'
+import type { Anime, MediaTag, Rating, Vote } from '../src/model.ts'
 import { preferredTitle, type MediaTitles, type TitleLanguage } from '../src/titles.ts'
 import type { Cache } from './cache.ts'
 import { compactGraph, relatedAnime, verify, type MediaGraph, type RelationEdges } from './complete.ts'
@@ -69,11 +69,25 @@ export function client(signal: AbortSignal): Query {
     (await request(endpoint, { query, variables }, token, signal)).data
 }
 
+interface AniListTag {
+  id: number
+  name: string
+  rank: number | null
+  isGeneralSpoiler: boolean | null
+  isMediaSpoiler: boolean | null
+}
+type AniListTags = (AniListTag | null)[] | null
+
 interface Entry {
   mediaId: number
   status: string
   score: number
-  media: { title: MediaTitles | null; genres: string[]; relations: RelationEdges | null } | null
+  media: {
+    title: MediaTitles | null
+    genres: string[]
+    tags: AniListTags
+    relations: RelationEdges | null
+  } | null
 }
 interface WatchEntry extends Rating {
   prequels: number[] | null
@@ -88,6 +102,15 @@ interface Collection {
 const titleFields = `romaji english native
   romajiStylised:romaji(stylised:true) englishStylised:english(stylised:true) nativeStylised:native(stylised:true)`
 const relationFields = 'relations{edges{relationType(version:2) node{id type}}}'
+const tagFields = 'tags{id name rank isGeneralSpoiler isMediaSpoiler}'
+
+function mediaTags(tags: AniListTags | undefined): MediaTag[] {
+  return (tags ?? []).flatMap((tag) => {
+    if (!tag?.rank || tag.rank < 1 || tag.rank > 100) return []
+    const { id, name, rank, isGeneralSpoiler, isMediaSpoiler } = tag
+    return [{ id, name, rank, spoiler: Boolean(isGeneralSpoiler || isMediaSpoiler) }]
+  })
+}
 
 export async function readViewer(query: Query, token: string) {
   const { Viewer } = await query<{ Viewer: { id: number; name: string } | null }>(
@@ -107,7 +130,7 @@ export async function readList(query: Query, { id, name }: { id?: number; name: 
       `query($id:Int,$name:String,$chunk:Int){
       MediaListCollection(userId:$id,userName:$name,type:ANIME,chunk:$chunk,perChunk:500){
         user{name options{titleLanguage}} hasNextChunk lists{entries{mediaId status score(format:POINT_100)
-          media{title{${titleFields}} genres ${relationFields}}
+          media{title{${titleFields}} genres ${tagFields} ${relationFields}}
         }}
       }
     }`,
@@ -125,6 +148,7 @@ export async function readList(query: Query, { id, name }: { id?: number; name: 
           score: e.score,
           title: preferredTitle(e.media?.title, titleLanguage) ?? 'Unknown title',
           genres: e.media?.genres ?? [],
+          tags: mediaTags(e.media?.tags),
           prequels: e.media?.relations ? relatedAnime(e.media.relations, 'PREQUEL') : null,
         })
       }
@@ -137,6 +161,7 @@ interface Media {
   id: number
   title: MediaTitles
   genres: string[]
+  tags: AniListTags
   averageScore: number | null
   startDate: { year: number | null; month: number | null; day: number | null }
   format: string
@@ -152,8 +177,13 @@ interface Page<T> {
   Page: { media: T[] }
 }
 const fields = `id title{${titleFields}} coverImage{extraLarge} genres averageScore startDate{year month day}
-  format episodes ${relationFields}`
-type CatalogAnime = Omit<Anime, 'title'> & { titles: MediaTitles; prequels: number[]; releaseDate: number }
+  format episodes ${tagFields} ${relationFields}`
+type CatalogAnime = Omit<Anime, 'title'> & {
+  titles: MediaTitles
+  tags: MediaTag[]
+  prequels: number[]
+  releaseDate: number
+}
 function anime(m: Media): CatalogAnime {
   const { year, month, day } = m.startDate
   return {
@@ -161,6 +191,7 @@ function anime(m: Media): CatalogAnime {
     titles: m.title,
     cover: m.coverImage.extraLarge,
     genres: m.genres,
+    tags: mediaTags(m.tags),
     average: m.averageScore,
     year,
     format: m.format,
@@ -300,7 +331,7 @@ export async function recommend(
   if (selected.length < budget) {
     const genre = seeds[0]?.genres[0]
     for (let page = 1; page <= (cache.production ? 6 : 1) && selected.length < budget; page++) {
-      const key = 'v3:' + (genre ?? 'all') + ':' + page
+      const key = 'v6:' + (genre ?? 'all') + ':' + page
       let popular = cache.read<CatalogAnime[]>('discovery', key)
       if (!popular) {
         const { Page } = await query<Page<Media>>(

@@ -10,18 +10,36 @@ export function favorites(ratings: Rating[]) {
   return ratings.filter((r) => weight(r) > 0).sort((a, b) => weight(b) - weight(a) || a.id - b.id)
 }
 
+type Profile<Key> = Map<Key, { total: number; count: number }>
+
+function addPreference<Key>(profile: Profile<Key>, key: Key, weight: number) {
+  const { total, count } = profile.get(key) ?? { total: 0, count: 0 }
+  profile.set(key, { total: total + weight, count: count + 1 })
+}
+
+function affinities<Key>(profile: Profile<Key>, minimumScale: number) {
+  const values = new Map<Key, number>()
+  let scale = minimumScale
+  for (const [key, { total, count }] of profile) {
+    if (!total) continue
+    const value = total / Math.sqrt(1 + count)
+    values.set(key, value)
+    scale = Math.max(scale, Math.abs(value))
+  }
+  for (const [key, value] of values) values.set(key, value / scale)
+  return values
+}
+
 export function rank({ ratings, candidates, votes }: Library): Rankings {
   const seen = new Set(ratings.map((r) => r.id))
-  const profile = new Map<string, number>()
-  const support = new Map<string, number>()
+  const genres: Profile<string> = new Map()
+  const tags: Profile<number> = new Map()
   const links = new Map<number, { strength: number; reasons: PickResult['links'] }>()
   for (const r of ratings) {
     const w = weight(r)
     if (!w) continue
-    for (const genre of r.genres) {
-      profile.set(genre, (profile.get(genre) ?? 0) + w)
-      support.set(genre, (support.get(genre) ?? 0) + 1)
-    }
+    for (const genre of r.genres) addPreference(genres, genre, w)
+    for (const tag of r.tags ?? []) addPreference(tags, tag.id, w * (tag.rank / 100))
     if (w < 0) continue
     for (const { id, rating } of votes[r.id] ?? []) {
       if (rating <= 0) continue
@@ -31,26 +49,52 @@ export function rank({ ratings, candidates, votes }: Library): Rankings {
       links.set(id, link)
     }
   }
-  // Normalize by evidence so a single rating doesn't dominate a well-known genre.
-  for (const [g, p] of profile) profile.set(g, p / Math.sqrt(1 + support.get(g)!))
-  const max = Math.max(0.1, ...Array.from(profile.values(), Math.abs))
-  const affinity = (g: string) => (profile.get(g) ?? 0) / max
+  const genreAffinities = affinities(genres, 0.1)
+  const genreAffinity = (genre: string) => genreAffinities.get(genre) ?? 0
+  // A weak tag signal should stay weak even when it is the strongest in the list.
+  const tagAffinities = affinities(tags, 1)
+  const tagShare = tagAffinities.size ? (genres.size ? 0.5 : 1) : 0
   const pool = candidates.filter((m) => !seen.has(m.id))
   const peak = Math.max(0, ...pool.map((m) => links.get(m.id)?.strength ?? 0))
   const results: Rankings = { taste: [], community: [] }
-  for (const m of pool) {
-    const shared = m.genres.filter((g) => affinity(g) > 0).sort((a, b) => affinity(b) - affinity(a))
-    const fit = m.genres.reduce((s, g) => s + affinity(g), 0) / Math.max(1, m.genres.length)
+  for (const { tags: mediaTags = [], ...m } of pool) {
+    const shared = m.genres
+      .filter((g) => genreAffinity(g) > 0)
+      .sort((a, b) => genreAffinity(b) - genreAffinity(a))
+    const genreFit =
+      m.genres.reduce((sum, genre) => sum + genreAffinity(genre), 0) / Math.max(1, m.genres.length)
+    const matchingTags: { name: string; contribution: number }[] = []
+    let tagFit = 0
+    let totalRelevance = 0
+    for (const tag of mediaTags) {
+      const affinity = tagAffinities.get(tag.id)
+      if (affinity === undefined) continue
+      const relevance = tag.rank / 100
+      const contribution = affinity * relevance
+      tagFit += contribution
+      totalRelevance += relevance
+      if (contribution > 0 && !tag.spoiler) matchingTags.push({ name: tag.name, contribution })
+    }
+    tagFit /= Math.max(1, totalRelevance)
+    const fit = (1 - tagShare) * genreFit + tagShare * tagFit
     const quality = m.average ?? 60
     const link = links.get(m.id)
     const info = {
       ...m,
       shared,
+      sharedTags: matchingTags
+        .sort((a, b) => b.contribution - a.contribution)
+        .slice(0, 3)
+        .map((tag) => tag.name),
+      spoilerTags: mediaTags
+        .filter((tag) => tag.spoiler)
+        .sort((a, b) => b.rank - a.rank)
+        .map((tag) => tag.name),
       affinity: Math.round(100 * fit),
       complete: false,
       links: link?.reasons ?? [],
     }
-    const taste = profile.size ? quality * 0.55 + 45 * (0.5 + 0.5 * fit) : quality
+    const taste = genres.size || tagShare ? quality * 0.55 + 45 * (0.5 + 0.5 * fit) : quality
     results.taste.push({ ...info, match: Math.round(taste) })
     // Fall back to AniList's weighted score when there are no links to favorites.
     const community = peak === 0 ? quality : quality * 0.55 + (45 * (link?.strength ?? 0)) / peak

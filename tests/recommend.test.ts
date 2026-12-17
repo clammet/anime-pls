@@ -39,6 +39,36 @@ test('genre preferences and weighted votes can disagree while both exclude liste
   ratings[0].score = 65
   assert.equal(rank({ candidates, ratings, votes }).community[0].id, 2)
 })
+test('tag affinity distinguishes titles with identical genres and AniList averages', () => {
+  const timeTravel = { id: 1, name: 'Time Travel', rank: 100, spoiler: false }
+  const revenge = { id: 2, name: 'Revenge', rank: 100, spoiler: false }
+  const candidates = [
+    { ...anime(2, 'Drama'), tags: [revenge] },
+    anime(3, 'Drama'),
+    { ...anime(4, 'Drama'), tags: [{ ...timeTravel, rank: 35 }] },
+    { ...anime(5, 'Drama'), tags: [timeTravel] },
+  ]
+  const ratings = [
+    { ...rating(1, 95, 'Drama'), tags: [timeTravel] },
+    { ...rating(6, 25, 'Drama'), tags: [revenge] },
+  ]
+  const votes = { 1: [{ id: 2, rating: 10 }] }
+  const { taste, community } = rank({ candidates, ratings, votes })
+  assert.deepEqual(
+    taste.map((m) => m.id),
+    [5, 4, 3, 2],
+  )
+  assert.deepEqual(taste[0].sharedTags, ['Time Travel'])
+  assert.deepEqual(
+    community.map((m) => [m.id, m.match]),
+    [
+      [2, 89],
+      [3, 44],
+      [4, 44],
+      [5, 44],
+    ],
+  )
+})
 test('cold starts use the AniList average', () => {
   const m = anime(2, 'Drama')
   const rankings = rank({ candidates: [m], ratings: [], votes: {} })
@@ -61,6 +91,13 @@ test('list sync handles chunks, repeated custom lists and private media without 
           calls === 1
             ? {
                 genres: ['Adventure'],
+                tags: [
+                  { id: 1, name: 'Time Travel', rank: 80 },
+                  { id: 2, name: 'Plot Reveal', rank: 90, isMediaSpoiler: true },
+                  { id: 3, name: 'Hidden Identity', rank: 90, isGeneralSpoiler: true },
+                  { id: 4, name: 'Unranked', rank: null },
+                  null,
+                ],
                 title: { romaji: 'A', english: 'Localized A' },
                 relations: mediaGraph(1, 'ORIGINAL', [
                   ['PREQUEL', 12],
@@ -85,6 +122,12 @@ test('list sync handles chunks, repeated custom lists and private media without 
   assert.equal(list.ratings[0].title, 'A')
   assert.equal(list.ratings[0].score, 91)
   assert.equal(list.ratings[1].id, 2)
+  assert.deepEqual(list.ratings[0].tags, [
+    { id: 1, name: 'Time Travel', rank: 80, spoiler: false },
+    { id: 2, name: 'Plot Reveal', rank: 90, spoiler: true },
+    { id: 3, name: 'Hidden Identity', rank: 90, spoiler: true },
+  ])
+  assert.deepEqual(list.ratings[1].tags, [])
   assert.deepEqual(
     list.ratings.map((entry) => entry.prequels),
     [[12], null],
@@ -232,13 +275,43 @@ test('recommendations exclude sequels of drops from both community links and pop
   }
 })
 
-test('each profile selects its own titles from shared candidate and discovery records', async () => {
+test('shared catalog records retain localized titles, tag scores and revealable spoilers', async () => {
   const cache = new Cache(':memory:', false)
   const titles = { romaji: 'Romaji candidate', english: 'English candidate', nativeStylised: 'ネイティブ' }
-  const catalog = [catalogMedia(2, titles), catalogMedia(3, { romaji: 'Romaji fallback' })]
+  const timeTravel = { id: 1, name: 'Time Travel', rank: 100 }
+  const plotReveal = { id: 2, name: 'Plot Reveal', rank: 100, isMediaSpoiler: true }
+  const hiddenIdentity = { id: 3, name: 'Hidden Identity', rank: 100, isGeneralSpoiler: true }
+  const secretEnding = { id: 4, name: 'Secret Ending', rank: 75, isMediaSpoiler: true }
+  const watched = { ...catalogMedia(1, titles), tags: [timeTravel, plotReveal, hiddenIdentity] }
+  const catalog = [
+    { ...catalogMedia(2, titles), tags: [{ ...timeTravel, rank: 25 }, plotReveal] },
+    {
+      ...catalogMedia(3, { romaji: 'Romaji fallback' }),
+      genres: ['Drama', 'Mystery'],
+      tags: [secretEnding, hiddenIdentity],
+    },
+  ]
   cache.write('links', 'v1:1', { id: 1, votes: [{ id: 2, rating: 4 }] })
-  cache.write('anime', 'v2:2', { ...anime(2, 'Drama'), titles })
-  cache.write('discovery', 'v2:Drama:1', [anime(4, 'Drama')])
+  cache.write('anime', 'v5:2', {
+    ...anime(2, 'Drama'),
+    titles,
+    tags: [
+      { ...timeTravel, rank: 25 },
+      { id: 2, name: null, rank: 100 },
+    ],
+    prequels: [],
+    releaseDate: 20200101,
+  })
+  cache.write('discovery', 'v5:Drama:1', [
+    {
+      ...anime(3, 'Drama'),
+      titles: { romaji: 'Romaji fallback' },
+      genres: ['Drama', 'Mystery'],
+      tags: [{ id: 3, name: null, rank: 100 }],
+      prequels: [],
+      releaseDate: 20200101,
+    },
+  ])
   let catalogRequests = 0
   try {
     for (const [language, expectedTitle] of [
@@ -247,26 +320,32 @@ test('each profile selects its own titles from shared candidate and discovery re
       ['NATIVE_STYLISED', titles.nativeStylised],
     ]) {
       const query = async <T>(query: string, variables?: object) => {
+        assert.match(query, /tags\{id name rank isGeneralSpoiler isMediaSpoiler\}/)
         if (query.includes('MediaListCollection'))
           return {
             MediaListCollection: {
               user: { name: 'Example', options: { titleLanguage: language } },
               hasNextChunk: false,
-              lists: [
-                { entries: [{ mediaId: 1, status: 'COMPLETED', score: 90, media: catalogMedia(1, titles) }] },
-              ],
+              lists: [{ entries: [{ mediaId: 1, status: 'COMPLETED', score: 90, media: watched }] }],
             },
           } as T
         catalogRequests++
         return { Page: { media: 'ids' in (variables ?? {}) ? [catalog[0]] : [catalog[1]] } } as T
       }
       const { ratings, titleLanguage } = await readList(query, { name: 'Example' })
-      const { community } = await recommend(query, cache, ratings, () => {}, titleLanguage)
+      const { community, taste } = await recommend(query, cache, ratings, () => {}, titleLanguage)
       assert.deepEqual(
         community.map((m) => m.title),
         [expectedTitle, 'Romaji fallback'],
       )
       assert.deepEqual(community[0].links, [{ title: expectedTitle, votes: 4 }])
+      assert.deepEqual(
+        taste.map(({ id, affinity, sharedTags, spoilerTags }) => ({ id, affinity, sharedTags, spoilerTags })),
+        [
+          { id: 2, affinity: 77, sharedTags: ['Time Travel'], spoilerTags: ['Plot Reveal'] },
+          { id: 3, affinity: 52, sharedTags: [], spoilerTags: ['Hidden Identity', 'Secret Ending'] },
+        ],
+      )
     }
     assert.equal(catalogRequests, 2)
   } finally {
@@ -305,7 +384,7 @@ test('cache requests only missing and expired IDs and enforces development bound
   }
   await cache.batch('anime', [1, 1, 2], 25, load)
   await cache.batch('anime', [1, 2, 3], 25, load)
-  cache.db.prepare('UPDATE records SET fetched=0 WHERE key=?').run('v3:2')
+  cache.db.prepare('UPDATE records SET fetched=0 WHERE key=?').run('v6:2')
   await cache.batch('anime', [1, 2, 3], 25, load)
   assert.deepEqual(calls, [[1, 2], [3], [2]])
   await cache.batch(

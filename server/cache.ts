@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { coverFilename } from '../src/cover-url.ts'
 
 const day = 86400000
-const versions: Record<string, number> = { anime: 3, graph: 2 }
+const versions: Record<string, number> = { anime: 6, graph: 2 }
 type CoverMetadata = { content_type: string; expires: number }
 // Public data only. Each projection has its own version, freshness and budget.
 // Schema changes to one projection leave unrelated records intact.

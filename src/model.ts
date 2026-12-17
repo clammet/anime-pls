@@ -12,10 +12,17 @@ export interface Anime {
   genres: string[]
   average: number | null
 }
+export interface MediaTag {
+  id: number
+  name: string
+  rank: number
+  spoiler: boolean
+}
 export interface Rating {
   id: number
   title: string
   genres: string[]
+  tags?: MediaTag[]
   score: number
   status: string
 }
@@ -25,13 +32,15 @@ export interface Vote {
 }
 export interface Library {
   ratings: Rating[]
-  candidates: Anime[]
+  candidates: (Anime & { tags?: MediaTag[] })[]
   votes: Record<number, Vote[]>
 }
 export interface PickResult extends Anime {
   match: number
   affinity: number
   shared: string[]
+  sharedTags: string[]
+  spoilerTags: string[]
   links: { title: string; votes: number }[]
   complete: boolean
 }

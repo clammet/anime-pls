@@ -85,6 +85,17 @@ export function Modal({
     </dialog>
   )
 }
+export function SpoilerTags({ tags }: { tags: string[] }) {
+  const [revealed, setRevealed] = useState(false)
+  return (
+    <div>
+      <button className="inline" aria-expanded={revealed} onClick={() => setRevealed((value) => !value)}>
+        {revealed ? 'Hide spoiler tags' : 'Show spoiler tags'}
+      </button>
+      {revealed && <p>{tags.join(' · ')}</p>}
+    </div>
+  )
+}
 export function Guide() {
   return (
     <>
@@ -94,8 +105,9 @@ export function Guide() {
         Taste Match
       </h3>
       <p>
-        Your scores shape a genre profile. Higher ratings lift similar titles, while low scores and dropped
-        shows lower their rank. Genre fit contributes 45% and AniList’s average contributes 55%.
+        Your ratings and watch history shape your preferences for genres and tags. Genres and tags contribute
+        equally when both are available. Taste fit contributes 45% and AniList’s average contributes 55%.
+        Spoiler tags count toward the score. You can reveal them in the title details when Blind mode is off.
       </p>
       <h3>
         <Users />
