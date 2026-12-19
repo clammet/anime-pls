@@ -12,20 +12,20 @@
     "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
-    "@fontsource-variable/dm-sans": "^5.3.1",
-    "@fontsource-variable/outfit": "^5.3.1",
-    "express": "^5.3.0",
-    "lucide-react": "^1.93.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource-variable/outfit": "5.3.1",
+    "express": "5.3.0",
+    "lucide-react": "1.93.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
+    "@types/express": "5.0.6",
     "@types/node": "^26.0.0",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "prettier": "^3.10.3",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.4"
+    "prettier": "3.10.3",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
   }
 }
